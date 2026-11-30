@@ -1,0 +1,24 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "Add your description here"
+authors = [
+    { name = "orenbouni", email = "orenb70@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.165.0",
+    "google-auth>=2.63.1",
+    "google-cloud-alloydb-connector>=1.15.0",
+    "pg8000>=1.31.7",
+    "pydantic>=2.14.4",
+    "requests>=2.34.2",
+    "uvicorn>=0.55.0",
+]
+
+[project.scripts]
+backend = "backend:main"
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"
