@@ -1,16 +1,33 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
+import logging
+import os
+import secrets
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from ai_demos import AI_DEMOS, AI_FUNCTION_CATALOG, AI_SUBJECTS
 from alloydb_manager import detect_default_project, manager
 from use_cases import get_use_case_metadata
+
+logger = logging.getLogger("alloydb_demo")
+
+_env_token = os.environ.get("API_AUTH_TOKEN", "").strip()
+if _env_token:
+    API_AUTH_TOKEN = _env_token
+else:
+    API_AUTH_TOKEN = secrets.token_urlsafe(32)
+    logger.warning(
+        "API_AUTH_TOKEN not set; generated an ephemeral Bearer token for this process. "
+        "Set API_AUTH_TOKEN in the environment (or run via start.sh) to configure a shared token."
+    )
 
 
 @asynccontextmanager
@@ -25,6 +42,21 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def require_api_auth(request: Request, call_next):
+    if request.url.path.startswith("/api/") and request.method != "OPTIONS":
+        auth_header = request.headers.get("authorization", "")
+        scheme, _, token = auth_header.partition(" ")
+        if scheme.lower() != "bearer" or not token or not hmac.compare_digest(token, API_AUTH_TOKEN):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized: missing or invalid Bearer token."},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -213,11 +245,17 @@ async def run_query(req: ExecuteQueryRequest) -> dict[str, Any]:
             req.sql,
             req.enable_ai_flags,
             req.target_instance_uri,
+            True,
         )
     except Exception as exc:
         msg = str(exc)
         hint = None
-        if "schema \"ai\" does not exist" in msg or "function ai." in msg:
+        if "read-only transaction" in msg.lower() or "multiple sql statements" in msg.lower():
+            hint = (
+                "Queries submitted via /api/query execute inside a single-statement "
+                "READ ONLY transaction; DDL/DML statements are not permitted."
+            )
+        elif "schema \"ai\" does not exist" in msg or "function ai." in msg:
             hint = (
                 "The AlloyDB AI Query Engine functions require google_ml_integration >= 1.6 "
                 "and the instance flag google_ml_integration.enable_ai_query_engine=on. "

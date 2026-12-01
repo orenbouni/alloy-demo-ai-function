@@ -582,15 +582,77 @@ class AlloyDBManager:
     # ------------------------------------------------------------------
     # SQL Execution
     # ------------------------------------------------------------------
+    @staticmethod
+    def _has_multiple_statements(sql: str) -> bool:
+        """Return True if *sql* contains more than one statement (unquoted ';' followed by SQL)."""
+        i = 0
+        n = len(sql)
+        seen_semicolon = False
+        while i < n:
+            ch = sql[i]
+            # Line comment
+            if ch == "-" and i + 1 < n and sql[i + 1] == "-":
+                end = sql.find("\n", i + 2)
+                i = n if end == -1 else end + 1
+                continue
+            # Block comment
+            if ch == "/" and i + 1 < n and sql[i + 1] == "*":
+                end = sql.find("*/", i + 2)
+                i = n if end == -1 else end + 2
+                continue
+            # Single-quoted string or double-quoted identifier
+            if ch in ("'", '"'):
+                if seen_semicolon:
+                    return True
+                quote = ch
+                i += 1
+                while i < n:
+                    if sql[i] == quote:
+                        if i + 1 < n and sql[i + 1] == quote:
+                            i += 2
+                            continue
+                        i += 1
+                        break
+                    i += 1
+                continue
+            # Dollar-quoted string ($tag$...$tag$)
+            if ch == "$":
+                j = i + 1
+                while j < n and (sql[j].isalnum() or sql[j] == "_"):
+                    j += 1
+                if j < n and sql[j] == "$":
+                    if seen_semicolon:
+                        return True
+                    tag = sql[i : j + 1]
+                    end = sql.find(tag, j + 1)
+                    i = n if end == -1 else end + len(tag)
+                    continue
+            if ch == ";":
+                if seen_semicolon:
+                    return True
+                seen_semicolon = True
+                i += 1
+                continue
+            if not ch.isspace() and seen_semicolon:
+                return True
+            i += 1
+        return False
+
     def execute_query(
         self,
         db_name: str,
         sql: str,
         enable_ai_flags: bool = True,
         target_instance_uri: str | None = None,
+        read_only: bool = True,
     ) -> dict[str, Any]:
         if not self.config.connected:
             raise RuntimeError("Not connected to AlloyDB.")
+
+        if read_only and self._has_multiple_statements(sql):
+            raise ValueError(
+                "Multiple SQL statements are not permitted in read-only query execution."
+            )
 
         t0 = time.perf_counter()
         conn = self._open_connection(db_name, instance_uri=target_instance_uri)
@@ -608,6 +670,10 @@ class AlloyDBManager:
                         cur.execute(f"SET {flag} = 'on'")
                     except Exception:
                         pass
+
+            if read_only:
+                conn.autocommit = False
+                cur.execute("SET TRANSACTION READ ONLY")
 
             cur.execute(sql)
             elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -638,6 +704,11 @@ class AlloyDBManager:
                 "is_read_pool": is_read_pool,
             }
         finally:
+            if read_only:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
             conn.close()
 
     def fetch_recent_rows(self, use_case_id: str, limit: int = 30) -> dict[str, Any]:

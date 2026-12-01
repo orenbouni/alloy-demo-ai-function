@@ -1,8 +1,12 @@
+/// <reference types="vite/client" />
 import axios from 'axios'
+
+const apiToken = (import.meta.env.VITE_API_TOKEN as string | undefined)?.trim()
 
 export const api = axios.create({
   baseURL: '/api',
   timeout: 120000,
+  ...(apiToken ? { headers: { Authorization: `Bearer ${apiToken}` } } : {}),
 })
 
 export interface ClusterInstance {
